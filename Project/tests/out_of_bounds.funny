@@ -1,0 +1,3 @@
+main(a:int[]) returns result:int {
+    result = a[5];
+}

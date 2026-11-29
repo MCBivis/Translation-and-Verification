@@ -1,0 +1,13 @@
+main() returns result:int {
+    i = 0;
+    sum = 0;
+    while (i < 5) {
+        sum = sum + i;
+        i = i + 1;
+    }
+    if (sum == 10) {
+        result = 1;
+    } else {
+        result = 0;
+    }
+}

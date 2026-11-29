@@ -1,0 +1,8 @@
+split(x:int) returns left:int, right:int {
+    left = x / 2;
+    right = x - left;
+}
+main() returns result:int {
+    a, b = split(9);
+    result = a + b;
+}

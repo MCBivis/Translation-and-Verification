@@ -1,0 +1,6 @@
+main(a:int[]) returns original:int, updated:int {
+    b = a;
+    b[0] = 42;
+    original = a[0];
+    updated = b[0];
+}

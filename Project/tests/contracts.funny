@@ -1,0 +1,5 @@
+main() requires 1 == 1 returns result:int ensures result == 7 {
+    assume 2 == 2;
+    result = 7;
+    assert result == 7;
+}

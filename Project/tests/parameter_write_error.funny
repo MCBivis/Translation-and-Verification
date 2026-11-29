@@ -1,0 +1,4 @@
+main(a:int[]) returns result:int {
+    a[0] = 7;
+    result = 0;
+}

@@ -1,0 +1,10 @@
+factorial(n:int) returns result:int {
+    if (n <= 1) {
+        result = 1;
+    } else {
+        result = n * factorial(n - 1);
+    }
+}
+main() returns result:int {
+    result = factorial(5);
+}

@@ -1,0 +1,3 @@
+main() returns result:int {
+    result = 10 / 0;
+}

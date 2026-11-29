@@ -1,0 +1,9 @@
+copy(a:int[]) returns result:int[] {
+    result = a;
+}
+main(a:int[]) returns original:int, copied:int {
+    b = copy(a);
+    b[0] = 9;
+    original = a[0];
+    copied = b[0];
+}
