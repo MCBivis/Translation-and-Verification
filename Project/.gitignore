@@ -1,0 +1,4 @@
+# Default ignored files
+/build/
+/asm-backend/target/
+/asm-backend/dependency-reduced-pom.xml
