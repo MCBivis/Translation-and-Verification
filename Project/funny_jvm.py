@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import subprocess
+import tempfile
 import sys
 from pathlib import Path
 from typing import Any
@@ -218,6 +219,134 @@ def generate_java(program: Any, semantic: dict[str, Any], ir: dict[str, Any], cl
     return "\n\n".join(chunks) + "\n"
 
 
+def _type_of_var(v: Any) -> str:
+    return SemanticAnalyzer.type_name(v.type)
+
+
+def _build_asm_payload(program: Any, semantic: dict[str, Any], ir: dict[str, Any]) -> dict[str, Any]:
+    source_functions = {f.name: f for f in program.functions}
+    signatures: dict[str, Any] = {}
+    for fn in program.functions:
+        signatures[fn.name] = {
+            "name": fn.name,
+            "params": [_type_of_var(v) for v in fn.parameters],
+            "returns": [_type_of_var(v) for v in fn.returns],
+        }
+
+    payload_functions = []
+    for fn_ir in ir["functions"]:
+        source_fn = source_functions[fn_ir["name"]]
+        types: dict[str, str] = {}
+        for v in list(source_fn.parameters) + list(source_fn.returns):
+            types[v.name] = _type_of_var(v)
+        for v in getattr(source_fn, "uses", []):
+            if v.type is not None:
+                types[v.name] = _type_of_var(v)
+        for item in semantic.get("inferred_locals", []):
+            if item.get("type") in ("int", "int[]"):
+                types[item["name"]] = item["type"]
+
+        blocks = build_cfg(fn_ir)
+        for _ in range(8):
+            changed = False
+            for block in blocks:
+                for ins in block.instructions:
+                    dsts = ins.dst if isinstance(ins.dst, list) else ([ins.dst] if ins.dst else [])
+                    inferred = None
+                    if ins.op in {"add", "sub", "mul", "div", "neg", "load", "length"}: inferred = "int"
+                    elif ins.op in {"eq", "ne", "lt", "le", "gt", "ge", "and", "or", "not", "implies"}: inferred = "bool"
+                    elif ins.op == "const" and ins.args: inferred = "bool" if isinstance(ins.args[0], bool) else "int"
+                    elif ins.op in {"call", "call_multi"} and ins.args:
+                        callee = signatures.get(ins.args[0], {})
+                        rts = callee.get("returns", [])
+                        if ins.op == "call" and rts: inferred = rts[0]
+                        elif ins.op == "call_multi":
+                            for d, t in zip(dsts, rts):
+                                if d not in types: types[d] = t; changed = True
+                    elif ins.op == "mov" and ins.args:
+                        x = ins.args[0]
+                        inferred = types.get(x) if isinstance(x, str) else ("bool" if isinstance(x, bool) else "int" if isinstance(x, int) else None)
+                    if inferred:
+                        for d in dsts:
+                            if d not in types: types[d] = inferred; changed = True
+                    if ins.op in ("load", "store") and ins.args and isinstance(ins.args[0], str):
+                        if types.get(ins.args[0]) != "int[]": types[ins.args[0]] = "int[]"; changed = True
+            if not changed: break
+
+        all_names = set(types)
+        for block in blocks:
+            for ins in block.instructions:
+                if isinstance(ins.dst, str): all_names.add(ins.dst)
+                elif isinstance(ins.dst, list): all_names.update(ins.dst)
+        for name in all_names:
+            types.setdefault(name, "int")
+        # Return variables and all temporaries receive JVM local slots.
+        locals_map = {name: types[name] for name in sorted(all_names)
+                      if name not in {v.name for v in source_fn.parameters}}
+        block_data = []
+        for block in blocks:
+            block_data.append({
+                "name": block.name,
+                "instructions": [ins.to_dict() for ins in block.instructions],
+            })
+        payload_functions.append({
+            "name": fn_ir["name"],
+            "params": [{"name": v.name, "type": _type_of_var(v)} for v in source_fn.parameters],
+            "returns": [{"name": v.name, "type": _type_of_var(v)} for v in source_fn.returns],
+            "locals": locals_map,
+            "blocks": block_data,
+        })
+
+    main_fn = source_functions.get("main")
+    main_info = None if main_fn is None else {
+        "params": [{"name": v.name, "type": _type_of_var(v)} for v in main_fn.parameters],
+        "returns": [{"name": v.name, "type": _type_of_var(v)} for v in main_fn.returns],
+    }
+    return {
+        "signatures": [{"name": name, "params": sig["params"], "returns": sig["returns"]}
+                       for name, sig in signatures.items()],
+        "functions": payload_functions,
+        **({"main": main_info} if main_info is not None else {}),
+    }
+
+
+def _build_asm_backend(project_dir: Path) -> Path:
+    import os
+    import shutil
+    pom = project_dir / "asm-backend" / "pom.xml"
+    jar = project_dir / "asm-backend" / "target" / "funny-asm-backend-1.0.0.jar"
+    if not pom.exists():
+        raise CompileError("Не найден asm-backend/pom.xml")
+    if not jar.exists():
+        maven = shutil.which("mvn.cmd") or shutil.which("mvn")
+        if not maven:
+            raise CompileError(
+                "Maven не найден. Проверьте переменную PATH."
+            )
+        try:
+            result = subprocess.run(
+                [maven, "-q", "-f", str(pom), "package"],
+                cwd=str(project_dir),
+                text=True,
+                capture_output=True,
+                shell=(os.name == "nt")
+            )
+        except OSError as exc:
+            raise CompileError(
+                f"Не удалось запустить Maven: {exc}"
+            ) from exc
+        if result.returncode:
+            raise CompileError(
+                "Не удалось собрать ASM-backend через Maven.\n"
+                + result.stdout + "\n" + result.stderr
+            )
+    if not jar.exists():
+        raise CompileError(
+            "Maven завершился, но ASM-backend JAR не найден: " + str(jar)
+        )
+    return jar
+
+
 def compile_file(source_path: Path, output_dir: Path, class_name: str | None = None, run: bool = False, program_args: list[str] | None = None) -> dict[str, Any]:
     source = source_path.read_text(encoding="utf-8")
     program = parse_program(source)
@@ -227,9 +356,6 @@ def compile_file(source_path: Path, output_dir: Path, class_name: str | None = N
 
     ir = IRGenerator().generate(program)
     optimized = json.loads(json.dumps(ir))
-    # Contract checking is a bonus feature. Remove the contract marker
-    # instructions before optimization; dead-code elimination then removes
-    # predicate-only calculations as well.
     for fn in optimized["functions"]:
         fn["instructions"] = [ins for ins in fn["instructions"] if ins["op"] not in ("assert", "assume")]
     optimization_stats = {}
@@ -239,32 +365,42 @@ def compile_file(source_path: Path, output_dir: Path, class_name: str | None = N
         fn["instructions"] = [i.to_dict() for b in blocks for i in b.instructions]
 
     cname = java_name(class_name or re.sub(r"\W", "_", source_path.stem))
-    java_source = generate_java(program, semantic, optimized, cname)
     output_dir.mkdir(parents=True, exist_ok=True)
-    java_path = output_dir / f"{cname}.java"
-    java_path.write_text(java_source, encoding="utf-8")
+    project_dir = Path(__file__).resolve().parent
+    runtime_path = project_dir / "runtime" / "ImmutableIntArray.java"
+    if not runtime_path.exists():
+        raise CompileError("Не найден runtime/ImmutableIntArray.java")
+    runtime_class = output_dir / "funny" / "runtime" / "ImmutableIntArray.class"
+    runtime_class.parent.mkdir(parents=True, exist_ok=True)
+    runtime_java = output_dir / "ImmutableIntArray.java"
+    runtime_java.write_text(runtime_path.read_text(encoding="utf-8"), encoding="utf-8")
+    runtime_result = subprocess.run(["javac", "-encoding", "UTF-8", "-d", str(output_dir), str(runtime_java)], text=True, capture_output=True)
+    if runtime_result.returncode:
+        raise CompileError("Не удалось скомпилировать runtime ImmutableIntArray:\n" + runtime_result.stderr)
 
-    runtime_path = Path(__file__).parent / "runtime" / "ImmutableIntArray.java"
-    if not runtime_path.exists(): raise CompileError("Не найден runtime/ImmutableIntArray.java")
-    shutil_target = output_dir / "ImmutableIntArray.java"
-    shutil_target.write_text(runtime_path.read_text(encoding="utf-8"), encoding="utf-8")
-    cmd = ["javac", "-encoding", "UTF-8", "-d", str(output_dir), str(shutil_target), str(java_path)]
-    result = subprocess.run(cmd, text=True, capture_output=True)
-    if result.returncode:
-        raise CompileError("javac завершился с ошибкой:\n" + result.stderr + "\nСгенерированный Java:\n" + java_source)
-    class_path = output_dir / f"{cname}.class"
-    report = {"status": "PASS", "class": str(class_path), "java_source": str(java_path), "optimization_stats": optimization_stats}
+    payload = _build_asm_payload(program, semantic, optimized)
+    with tempfile.TemporaryDirectory(prefix="funny-asm-") as temp_dir:
+        json_path = Path(temp_dir) / "program.json"
+        json_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        jar = _build_asm_backend(project_dir)
+        class_path = output_dir / f"{cname}.class"
+        emitted = subprocess.run(["java", "-jar", str(jar), str(json_path), str(class_path), cname], text=True, capture_output=True)
+        if emitted.returncode:
+            raise CompileError("ASM не смог сгенерировать JVM-класс:\n" + emitted.stderr)
+
+    report = {"status": "PASS", "class": str(class_path), "backend": "ASM 9.7.1 (direct TAC/CFG -> JVM bytecode)", "optimization_stats": optimization_stats}
     if run:
         executed = subprocess.run(["java", "-cp", str(output_dir), cname] + (program_args or []), text=True, capture_output=True)
         report["run_exit_code"] = executed.returncode
         report["stdout"] = executed.stdout
         report["stderr"] = executed.stderr
-        if executed.returncode: raise RuntimeExecutionError("Запуск JVM завершился с ошибкой:\n" + executed.stderr)
+        if executed.returncode:
+            raise RuntimeExecutionError("Запуск JVM завершился с ошибкой:\n" + executed.stderr)
     return report
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Funny → JVM .class compiler (mandatory subset)")
+    ap = argparse.ArgumentParser(description="Funny → JVM .class compiler using direct ASM bytecode emission")
     ap.add_argument("source", help="исходный файл .funny")
     ap.add_argument("-d", "--out-dir", default="build", help="каталог выходных файлов")
     ap.add_argument("--class-name", help="имя генерируемого JVM-класса")

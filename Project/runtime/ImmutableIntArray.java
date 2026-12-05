@@ -1,3 +1,5 @@
+package funny.runtime;
+
 import java.util.Arrays;
 
 /** Immutable integer array used by compiled Funny programs. */
@@ -16,6 +18,16 @@ public final class ImmutableIntArray {
         int[] copy = data.clone();
         copy[idx] = value;
         return new ImmutableIntArray(copy, true);
+    }
+
+    public static ImmutableIntArray empty() { return new ImmutableIntArray(new int[0], true); }
+
+    public static ImmutableIntArray parse(String text) {
+        if (text == null || text.isEmpty()) return empty();
+        String[] parts = text.split(",");
+        int[] values = new int[parts.length];
+        for (int i = 0; i < parts.length; i++) values[i] = Integer.parseInt(parts[i].trim());
+        return new ImmutableIntArray(values, true);
     }
 
     public static ImmutableIntArray of(int... elems) {
