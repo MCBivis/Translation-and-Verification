@@ -29,6 +29,7 @@ class Function(ASTNode):
     ensures: Optional["Predicate"]
     uses: list["LocalVarDef"]
     body: "Statement"
+    is_formula: bool = False
 
 
 @dataclass
@@ -304,6 +305,24 @@ class Parser:
             parameters = self.parse_parameters()
 
         self.expect("RPAREN")
+
+        # Predicate/formula declaration: name(params) => boolean-predicate.
+        # Such declarations are used inside contracts and do not generate JVM methods.
+        if self.peek("FAT_ARROW"):
+            arrow = self.advance()
+            formula_body = self.parse_predicate()
+            return Function(
+                name=name,
+                parameters=parameters,
+                returns=[],
+                requires=None,
+                ensures=formula_body,
+                uses=[],
+                body=Block([], line=arrow.line, column=arrow.column),
+                is_formula=True,
+                line=start_token.line,
+                column=start_token.column,
+            )
 
         requires = None
 
@@ -1043,13 +1062,17 @@ class Parser:
             return BoolLiteral(False, line=token.line, column=token.column)
 
         if self.peek("LPAREN"):
-            self.advance()
-
-            result = self.parse_predicate()
-
-            self.expect("RPAREN")
-
-            return result
+            # Parentheses can group either a predicate, e.g. (a < b), or
+            # an arithmetic expression, e.g. (a - b) * (a - b) <= c.
+            # Try predicate grouping first, then backtrack to comparison parsing.
+            saved_pos = self.pos
+            try:
+                self.advance()
+                result = self.parse_predicate()
+                self.expect("RPAREN")
+                return result
+            except ParseError:
+                self.pos = saved_pos
 
         if (
             self.peek("IDENT")

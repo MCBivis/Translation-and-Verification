@@ -55,6 +55,7 @@ class SemanticAnalyzer:
         self.inferred_symbols: list[Symbol] = []
         self.expression_types: dict[int, str] = {}
         self.annotations: list[dict[str, Any]] = []
+        self._checking_formulas: set[str] = set()
 
     def error(self, message: str, node: Any = None, code: str = "SEMANTIC_ERROR") -> None:
         self.errors.append(SemanticDiagnostic(message, node, code))
@@ -73,6 +74,7 @@ class SemanticAnalyzer:
         self.inferred_symbols = []
         self.expression_types = {}
         self.annotations = []
+        self._checking_formulas = set()
 
         # Pass 1: collect all function signatures, allowing calls to later functions.
         for fn in program.functions:
@@ -132,6 +134,14 @@ class SemanticAnalyzer:
         for param in fn.parameters:
             self.declare(param.name, self.type_name(param.type), "parameter", param)
         self.check_predicate_if_present(getattr(fn, "requires", None))
+
+        # Formula declarations use `name(params) => predicate`; their predicate
+        # is checked in the parameter scope and they have no executable body.
+        if getattr(fn, "is_formula", False):
+            self.check_predicate_if_present(getattr(fn, "ensures", None))
+            self.pop_scope()
+            self.current_function = None
+            return
 
         # ensures can see parameters and return variables.
         for ret in fn.returns:
@@ -385,10 +395,34 @@ class SemanticAnalyzer:
                 self.pop_scope()
                 result = BOOL
             else:  # FormulaRef
-                for arg in pred.arguments:
-                    self.check_expression(arg)
-                # Formula declarations are outside the currently supported subset.
-                self.error(f"formula reference '{pred.name}' cannot be resolved: formula declarations are not supported", pred, "UNKNOWN_FORMULA")
+                fn = self.functions.get(pred.name)
+                arg_types = [self.check_expression(arg) for arg in pred.arguments]
+                if fn is None or not getattr(fn, "is_formula", False):
+                    self.error(f"formula reference '{pred.name}' cannot be resolved", pred, "UNKNOWN_FORMULA")
+                else:
+                    if len(arg_types) != len(fn.parameters):
+                        self.error(
+                            f"formula '{pred.name}' expects {len(fn.parameters)} argument(s), got {len(arg_types)}",
+                            pred, "ARGUMENT_COUNT_MISMATCH"
+                        )
+                    for index, (actual, param) in enumerate(zip(arg_types, fn.parameters), start=1):
+                        expected = self.type_name(param.type)
+                        if actual not in (UNKNOWN, expected):
+                            self.error(
+                                f"argument {index} of formula '{pred.name}' must have type '{expected}', got '{actual}'",
+                                pred, "ARGUMENT_TYPE_MISMATCH"
+                            )
+                    # Type-check the formula body with its formal parameters in scope.
+                    # A recursion guard prevents malformed cyclic formula definitions.
+                    if pred.name not in self._checking_formulas:
+                        self._checking_formulas.add(pred.name)
+                        self.push_scope()
+                        for param in fn.parameters:
+                            self.declare(param.name, self.type_name(param.type), "formula_parameter", param)
+                        body_type = self.check_predicate(fn.ensures)
+                        self.require_type(body_type, BOOL, fn.ensures, "formula body")
+                        self.pop_scope()
+                        self._checking_formulas.remove(pred.name)
                 result = BOOL
         else:
             # Some parser versions represent a predicate as an expression tree.

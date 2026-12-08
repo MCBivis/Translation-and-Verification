@@ -53,12 +53,66 @@ public final class AsmEmitter {
     mv.visitMaxs(0,0);mv.visitEnd();
   }
   static Object val(JsonElement e){if(e.isJsonPrimitive()){JsonPrimitive p=e.getAsJsonPrimitive();if(p.isBoolean())return p.getAsBoolean();if(p.isNumber())return p.getAsInt();return p.getAsString();}throw new IllegalArgumentException("Invalid operand");}
-  static void emitMain(JsonObject main){JsonArray ps=main.getAsJsonArray("params"),rs=main.getAsJsonArray("returns");if(ps.size()>1)return;if(ps.size()==1&&!Set.of("int","int[]").contains(ps.get(0).getAsJsonObject().get("type").getAsString()))return;
-    mv=cw.visitMethod(ACC_PUBLIC|ACC_STATIC,"main","([Ljava/lang/String;)V",null,null);mv.visitCode();
-    if(ps.size()==1){String t=ps.get(0).getAsJsonObject().get("type").getAsString();mv.visitVarInsn(ALOAD,0);mv.visitInsn(ARRAYLENGTH);Label supplied=new Label(),ready=new Label();mv.visitJumpInsn(IFNE,supplied);if(t.equals("int"))mv.visitInsn(ICONST_0);else mv.visitMethodInsn(INVOKESTATIC,ARRAY,"empty","()L"+ARRAY+";",false);mv.visitJumpInsn(GOTO,ready);mv.visitLabel(supplied);mv.visitVarInsn(ALOAD,0);mv.visitInsn(ICONST_0);mv.visitInsn(AALOAD);if(t.equals("int"))mv.visitMethodInsn(INVOKESTATIC,"java/lang/Integer","parseInt","(Ljava/lang/String;)I",false);else mv.visitMethodInsn(INVOKESTATIC,ARRAY,"parse","(Ljava/lang/String;)L"+ARRAY+";",false);mv.visitLabel(ready);}
+  static void emitMain(JsonObject main){
+    JsonArray ps=main.getAsJsonArray("params"), rs=main.getAsJsonArray("returns");
+    for(JsonElement p:ps){
+      String t=p.getAsJsonObject().get("type").getAsString();
+      if(!Set.of("int","int[]").contains(t)) return;
+    }
+
+    // JVM entry point. Each Funny parameter is read from the corresponding
+    // command-line argument. Arrays use comma-separated integers (e.g. "1,2,3").
+    mv=cw.visitMethod(ACC_PUBLIC|ACC_STATIC,"main","([Ljava/lang/String;)V",null,null);
+    mv.visitCode();
+
+    for(int k=0;k<ps.size();k++){
+      String t=ps.get(k).getAsJsonObject().get("type").getAsString();
+      Label supplied=new Label(), ready=new Label();
+
+      mv.visitVarInsn(ALOAD,0);
+      mv.visitInsn(ARRAYLENGTH);
+      mv.visitLdcInsn(k);
+      mv.visitJumpInsn(IF_ICMPGT,supplied);
+
+      // Missing arguments have deterministic defaults.
+      if(t.equals("int")) mv.visitInsn(ICONST_0);
+      else mv.visitMethodInsn(INVOKESTATIC,ARRAY,"empty","()L"+ARRAY+";",false);
+      mv.visitJumpInsn(GOTO,ready);
+
+      mv.visitLabel(supplied);
+      mv.visitVarInsn(ALOAD,0);
+      mv.visitLdcInsn(k);
+      mv.visitInsn(AALOAD);
+      if(t.equals("int"))
+        mv.visitMethodInsn(INVOKESTATIC,"java/lang/Integer","parseInt","(Ljava/lang/String;)I",false);
+      else
+        mv.visitMethodInsn(INVOKESTATIC,ARRAY,"parse","(Ljava/lang/String;)L"+ARRAY+";",false);
+      mv.visitLabel(ready);
+    }
+
     mv.visitMethodInsn(INVOKESTATIC,owner,"main",methodDesc(ps,rs),false);
-    if(rs.size()==1){String t=rs.get(0).getAsJsonObject().get("type").getAsString();mv.visitVarInsn(t.equals("int[]")?ASTORE:ISTORE,1);mv.visitFieldInsn(GETSTATIC,"java/lang/System","out","Ljava/io/PrintStream;");mv.visitVarInsn(t.equals("int[]")?ALOAD:ILOAD,1);if(t.equals("int"))mv.visitMethodInsn(INVOKEVIRTUAL,"java/io/PrintStream","println","(I)V",false);else mv.visitMethodInsn(INVOKEVIRTUAL,"java/io/PrintStream","println","(Ljava/lang/Object;)V",false);}
-    else if(rs.size()>1){mv.visitVarInsn(ASTORE,1);mv.visitVarInsn(ALOAD,1);mv.visitMethodInsn(INVOKESTATIC,"java/util/Arrays","toString","([I)Ljava/lang/String;",false);mv.visitVarInsn(ASTORE,1);mv.visitFieldInsn(GETSTATIC,"java/lang/System","out","Ljava/io/PrintStream;");mv.visitVarInsn(ALOAD,1);mv.visitMethodInsn(INVOKEVIRTUAL,"java/io/PrintStream","println","(Ljava/lang/String;)V",false);}
-    mv.visitInsn(RETURN);mv.visitMaxs(0,0);mv.visitEnd();}
+
+    if(rs.size()==1){
+      String t=rs.get(0).getAsJsonObject().get("type").getAsString();
+      mv.visitVarInsn(t.equals("int[]")?ASTORE:ISTORE,1);
+      mv.visitFieldInsn(GETSTATIC,"java/lang/System","out","Ljava/io/PrintStream;");
+      mv.visitVarInsn(t.equals("int[]")?ALOAD:ILOAD,1);
+      if(t.equals("int"))
+        mv.visitMethodInsn(INVOKEVIRTUAL,"java/io/PrintStream","println","(I)V",false);
+      else
+        mv.visitMethodInsn(INVOKEVIRTUAL,"java/io/PrintStream","println","(Ljava/lang/Object;)V",false);
+    } else if(rs.size()>1){
+      mv.visitVarInsn(ASTORE,1);
+      mv.visitVarInsn(ALOAD,1);
+      mv.visitMethodInsn(INVOKESTATIC,"java/util/Arrays","toString","([I)Ljava/lang/String;",false);
+      mv.visitVarInsn(ASTORE,1);
+      mv.visitFieldInsn(GETSTATIC,"java/lang/System","out","Ljava/io/PrintStream;");
+      mv.visitVarInsn(ALOAD,1);
+      mv.visitMethodInsn(INVOKEVIRTUAL,"java/io/PrintStream","println","(Ljava/lang/String;)V",false);
+    }
+    mv.visitInsn(RETURN);
+    mv.visitMaxs(0,0);
+    mv.visitEnd();
+  }
   public static void main(String[] args)throws Exception{if(args.length!=3)throw new IllegalArgumentException("usage: AsmEmitter input.json output.class internalClassName");root=JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonObject();owner=args[2].replace('.','/');for(JsonElement e:root.getAsJsonArray("signatures")){JsonObject s=e.getAsJsonObject();signatures.put(s.get("name").getAsString(),s);}cw=new ClassWriter(ClassWriter.COMPUTE_FRAMES|ClassWriter.COMPUTE_MAXS);cw.visit(V17,ACC_PUBLIC|ACC_FINAL|ACC_SUPER,owner,null,"java/lang/Object",null);MethodVisitor init=cw.visitMethod(ACC_PRIVATE,"<init>","()V",null,null);init.visitCode();init.visitVarInsn(ALOAD,0);init.visitMethodInsn(INVOKESPECIAL,"java/lang/Object","<init>","()V",false);init.visitInsn(RETURN);init.visitMaxs(0,0);init.visitEnd();for(JsonElement e:root.getAsJsonArray("functions"))emitFunction(e.getAsJsonObject());if(root.has("main"))emitMain(root.getAsJsonObject("main"));cw.visitEnd();Files.createDirectories(Path.of(args[1]).toAbsolutePath().getParent());Files.write(Path.of(args[1]),cw.toByteArray());}
 }

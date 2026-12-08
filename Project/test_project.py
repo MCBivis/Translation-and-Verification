@@ -29,6 +29,9 @@ def main():
         ("contracts", "7"),
         ("array_update", "[5, 42]", ["5,6"]),
         ("array_copy", "[5, 9]", ["5,6"]),
+        # Multi-argument Funny main and predicate-formula declarations.
+        ("reverse", "[3, 2, 1]", ["1,2,3", "3"]),
+        ("sqrt", "3", ["10"]),
     ]
     passed = 0
     for item in checks:

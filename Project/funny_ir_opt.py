@@ -101,6 +101,8 @@ class IRGenerator:
     def generate(self, program) -> dict[str, Any]:
         functions = []
         for fn in program.functions:
+            if getattr(fn, "is_formula", False):
+                continue
             self.instructions = []
             self.current_function = fn.name
             self.temp_counter = 0
